@@ -1,5 +1,8 @@
 mod initial_setup;
 
+#[cfg(test)]
+mod tests;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +14,6 @@ use lib::protocol::info::ServerInfo;
 use lib::protocol::server_state::ServerState;
 use lib::HostPort;
 use tonic::transport::server::ServerTlsConfig;
-use tonic::transport::Server;
 
 use clap::Parser;
 
@@ -39,6 +41,45 @@ async fn main() -> anyhow::Result<()> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     run().await
+}
+
+pub struct Server {
+        pub server_state: Arc<ServerState>,
+        pub server_handle: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>
+}
+
+async fn create_server(addr: SocketAddr, identity: Identity, server_state: Arc<ServerState>, shutdown: Arc<tokio::sync::Notify>) -> anyhow::Result<Server> {
+    let server_handle: tokio::task::JoinHandle<Result<(), tonic::transport::Error>> = {
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let shutdown_cpy = Arc::clone(&shutdown);
+        let state_clone = Arc::clone(&server_state);
+        tokio::spawn(async move {
+            let local_addr = listener.local_addr().unwrap();
+
+            log::info!("Listening on {:?}", local_addr);
+            tonic::transport::Server::builder()
+                .tls_config(ServerTlsConfig::new().identity(identity.into()))?
+                .add_service(lib::protocol::info::service::InformationService::server(
+                    state_clone.clone(),
+                ))
+                .add_service(
+                    lib::protocol::share_cert::service::ShareCertService::server(
+                        state_clone.clone(),
+                    ),
+                )
+                .serve_with_incoming_shutdown(
+                    tokio_stream::wrappers::TcpListenerStream::new(listener),
+                    shutdown_cpy.notified(),
+                )
+                .await?;
+            Ok(())
+        })
+    };
+
+    Ok(Server {
+        server_state,
+        server_handle
+    })
 }
 
 async fn run() -> anyhow::Result<()> {
@@ -75,32 +116,8 @@ async fn run() -> anyhow::Result<()> {
 
     let shutdown = Arc::new(tokio::sync::Notify::new());
 
-    let mut server_handle: tokio::task::JoinHandle<Result<(), tonic::transport::Error>> = {
-        let listener = tokio::net::TcpListener::bind(args.client_addr).await?;
-        let shutdown_cpy = Arc::clone(&shutdown);
-        let state_clone = Arc::clone(&server_state);
-        tokio::spawn(async move {
-            let local_addr = listener.local_addr().unwrap();
+    let mut server = create_server(args.client_addr, identity, server_state.clone(), shutdown.clone()).await?;
 
-            log::info!("Listening on {:?}", local_addr);
-            Server::builder()
-                .tls_config(ServerTlsConfig::new().identity(identity.into()))?
-                .add_service(lib::protocol::info::service::InformationService::server(
-                    state_clone.clone(),
-                ))
-                .add_service(
-                    lib::protocol::share_cert::service::ShareCertService::server(
-                        state_clone.clone(),
-                    ),
-                )
-                .serve_with_incoming_shutdown(
-                    tokio_stream::wrappers::TcpListenerStream::new(listener),
-                    shutdown_cpy.notified(),
-                )
-                .await?;
-            Ok(())
-        })
-    };
 
     if !args.setup_network.is_empty() {
         initial_setup::contact_servers(
@@ -118,7 +135,7 @@ async fn run() -> anyhow::Result<()> {
 
     // First wait for either CTRL+C or server to complete
     tokio::select! {
-        res = &mut server_handle => {
+        res = &mut server.server_handle => {
             match &res {
                 Ok(Ok(_)) => log::info!("Server shutdown cleanly"),
                 Ok(Err(e)) => log::error!("Server exited with error: {:?}", e),
@@ -136,8 +153,8 @@ async fn run() -> anyhow::Result<()> {
     shutdown.notify_waiters();
 
     // Now wait for server to actually shutdown
-    if !server_handle.is_finished() {
-        match server_handle.await {
+    if !server.server_handle.is_finished() {
+        match server.server_handle.await {
             Ok(Ok(_)) => log::info!("Server shutdown cleanly"),
             Ok(Err(e)) => log::error!("Server exited with error: {}", e),
             Err(join_err) => log::error!("Server task panicked: {}", join_err),

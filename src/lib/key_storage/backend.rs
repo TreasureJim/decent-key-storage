@@ -9,7 +9,7 @@ use rcgen::{generate_simple_self_signed, CertifiedKey};
 use ring::rand::SystemRandom;
 use ring::signature::KeyPair;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{hash_map, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -30,10 +30,56 @@ use super::KeyStorageError;
 use crate::keys::{CertWithMetadata, CertificateData, HasKey, Identity, NodeInfo};
 
 pub trait StorageBackend: std::fmt::Debug + Send + Sync {
-    fn save_cert(&self, uuid: Uuid, cert: &CertificateData) -> Result<(), std::io::Error>;
+    fn save_cert(&mut self, uuid: Uuid, cert: &CertificateData) -> Result<(), std::io::Error>;
     fn load_cert(&self, uuid: Uuid) -> Result<CertificateData, KeyStorageError>;
-    fn save_metadata(&self, metadata: &HashMap<Uuid, NodeInfo>) -> Result<(), KeyStorageError>;
+    fn save_metadata(&mut self, metadata: &HashMap<Uuid, NodeInfo>) -> Result<(), KeyStorageError>;
     fn load_metadata(&self) -> Result<HashMap<Uuid, NodeInfo>, std::io::Error>;
+}
+
+#[derive(Debug)]
+pub struct InMemoryBackend { 
+    certs: HashMap<Uuid, CertificateData>,
+    metadata: HashMap<Uuid, NodeInfo>, 
+}
+
+impl InMemoryBackend {
+    pub fn new() -> Self {
+        Self {
+            metadata: HashMap::new(),
+            certs: HashMap::new()
+        }
+    }
+
+    pub fn from_existing(metadata: impl IntoIterator<Item = NodeInfo>, certs: impl IntoIterator<Item = CertificateData>) -> Self {
+        let (metadata, certs) = metadata.into_iter().zip(certs).map(|(meta, cert)| {
+            ((meta.uuid.clone(), meta.clone()), (meta.uuid.clone(), cert))
+        }).collect::<(HashMap<_, _>, HashMap<_, _>)>();
+
+        Self {
+            metadata,
+            certs
+        }
+    }
+}
+
+impl StorageBackend for InMemoryBackend {
+    fn save_cert(&mut self, uuid: Uuid, cert: &CertificateData) -> Result<(), std::io::Error> {
+        self.certs.insert(uuid, cert.clone()).unwrap();
+        Ok(())
+    }
+
+    fn load_cert(&self, uuid: Uuid) -> Result<CertificateData, KeyStorageError> {
+        self.certs.get(&uuid).ok_or(KeyStorageError::CertificateNotFound(uuid)).cloned()
+    }
+
+    fn save_metadata(&mut self, metadata: &HashMap<Uuid, NodeInfo>) -> Result<(), KeyStorageError> {
+        self.metadata = metadata.clone();
+        Ok(())
+    }
+
+    fn load_metadata(&self) -> Result<HashMap<Uuid, NodeInfo>, std::io::Error> {
+        Ok(self.metadata.clone())
+    }
 }
 
 #[derive(Debug)]
@@ -58,7 +104,7 @@ impl FileStorageBackend {
 }
 
 impl StorageBackend for FileStorageBackend {
-    fn save_cert(&self, uuid: Uuid, cert: &CertificateData) -> Result<(), std::io::Error> {
+    fn save_cert(&mut self, uuid: Uuid, cert: &CertificateData) -> Result<(), std::io::Error> {
         std::fs::create_dir_all(self.base_path.join("certs"))?;
         std::fs::write(self.cert_path(uuid), cert.to_pem())
     }
@@ -73,7 +119,7 @@ impl StorageBackend for FileStorageBackend {
         Ok(CertificateData::from_pem(pem_string)?)
     }
 
-    fn save_metadata(&self, metadata: &HashMap<Uuid, NodeInfo>) -> Result<(), KeyStorageError> {
+    fn save_metadata(&mut self, metadata: &HashMap<Uuid, NodeInfo>) -> Result<(), KeyStorageError> {
         let file = std::fs::File::create(self.metadata_path())?;
         serde_json::to_writer_pretty(file, metadata)?;
         Ok(())
@@ -85,50 +131,5 @@ impl StorageBackend for FileStorageBackend {
         }
         let file = std::fs::File::open(self.metadata_path())?;
         Ok(serde_json::from_reader(file)?)
-    }
-}
-
-/// For testing. No saving works. 
-#[derive(Debug)]
-pub struct FakeStorageBackend {
-    pub metadata: HashMap<Uuid, NodeInfo>,
-    pub certs: HashMap<Uuid, CertificateData>
-}
-
-impl FakeStorageBackend {
-    pub fn new() -> Self {
-        Self {
-            metadata: HashMap::new(),
-            certs: HashMap::new()
-        }
-    }
-
-    pub fn from_existing(metadata: impl IntoIterator<Item = NodeInfo>, certs: impl IntoIterator<Item = CertificateData>) -> Self {
-        let (metadata, certs) = metadata.into_iter().zip(certs).map(|(meta, cert)| {
-            ((meta.uuid.clone(), meta.clone()), (meta.uuid.clone(), cert))
-        }).collect::<(HashMap<_, _>, HashMap<_, _>)>();
-
-        Self {
-            metadata,
-            certs
-        }
-    }
-}
-
-impl StorageBackend for FakeStorageBackend {
-    fn save_cert(&self, uuid: Uuid, cert: &CertificateData) -> Result<(), std::io::Error> {
-        unimplemented!();
-    }
-
-    fn load_cert(&self, uuid: Uuid) -> Result<CertificateData, KeyStorageError> {
-        self.certs.get(&uuid).ok_or(KeyStorageError::CertificateNotFound(uuid)).cloned()
-    }
-
-    fn save_metadata(&self, metadata: &HashMap<Uuid, NodeInfo>) -> Result<(), KeyStorageError> {
-        unimplemented!();
-    }
-
-    fn load_metadata(&self) -> Result<HashMap<Uuid, NodeInfo>, std::io::Error> {
-        Ok(self.metadata.clone())
     }
 }
