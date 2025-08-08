@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
+use lib::HostPort;
 use lib::key_storage::{self, KeyStorage};
 use lib::keys::{CertificateData, Identity};
 use lib::protocol::info::ServerInfo;
 use lib::protocol::server_state::ServerState;
-use lib::HostPort;
 use tonic::transport::server::ServerTlsConfig;
 
 use clap::Parser;
@@ -44,15 +44,23 @@ async fn main() -> anyhow::Result<()> {
 }
 
 pub struct Server {
-        pub server_state: Arc<ServerState>,
-        pub server_handle: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>
+    pub identity: Identity,
+    pub addr: SocketAddr,
+    pub server_state: Arc<ServerState>,
+    pub server_handle: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 }
 
-async fn create_server(addr: SocketAddr, identity: Identity, server_state: Arc<ServerState>, shutdown: Arc<tokio::sync::Notify>) -> anyhow::Result<Server> {
+pub async fn create_server(
+    addr: SocketAddr,
+    identity: Identity,
+    server_state: Arc<ServerState>,
+    shutdown: Arc<tokio::sync::Notify>,
+) -> anyhow::Result<Server> {
     let server_handle: tokio::task::JoinHandle<Result<(), tonic::transport::Error>> = {
         let listener = tokio::net::TcpListener::bind(addr).await?;
-        let shutdown_cpy = Arc::clone(&shutdown);
-        let state_clone = Arc::clone(&server_state);
+        let shutdown = Arc::clone(&shutdown);
+        let state = Arc::clone(&server_state);
+        let identity = identity.clone();
         tokio::spawn(async move {
             let local_addr = listener.local_addr().unwrap();
 
@@ -60,16 +68,16 @@ async fn create_server(addr: SocketAddr, identity: Identity, server_state: Arc<S
             tonic::transport::Server::builder()
                 .tls_config(ServerTlsConfig::new().identity(identity.into()))?
                 .add_service(lib::protocol::info::service::InformationService::server(
-                    state_clone.clone(),
+                    state.clone(),
                 ))
                 .add_service(
                     lib::protocol::share_cert::service::ShareCertService::server(
-                        state_clone.clone(),
+                        state.clone(),
                     ),
                 )
                 .serve_with_incoming_shutdown(
                     tokio_stream::wrappers::TcpListenerStream::new(listener),
-                    shutdown_cpy.notified(),
+                    shutdown.notified(),
                 )
                 .await?;
             Ok(())
@@ -77,8 +85,10 @@ async fn create_server(addr: SocketAddr, identity: Identity, server_state: Arc<S
     };
 
     Ok(Server {
+        identity,
+        addr,
         server_state,
-        server_handle
+        server_handle,
     })
 }
 
@@ -111,13 +121,18 @@ async fn run() -> anyhow::Result<()> {
             args.client_addr,
         )?;
 
-        ServerState::new(info, key_store)
+        Arc::new(ServerState::new(info, key_store))
     };
 
     let shutdown = Arc::new(tokio::sync::Notify::new());
 
-    let mut server = create_server(args.client_addr, identity, server_state.clone(), shutdown.clone()).await?;
-
+    let mut server = create_server(
+        args.client_addr,
+        identity,
+        server_state.clone(),
+        shutdown.clone(),
+    )
+    .await?;
 
     if !args.setup_network.is_empty() {
         initial_setup::contact_servers(
