@@ -64,7 +64,7 @@ impl InMemoryBackend {
 
 impl StorageBackend for InMemoryBackend {
     fn save_cert(&mut self, uuid: Uuid, cert: &CertificateData) -> Result<(), std::io::Error> {
-        self.certs.insert(uuid, cert.clone()).unwrap();
+        let _ = self.certs.insert(uuid, cert.clone());
         Ok(())
     }
 
