@@ -12,7 +12,7 @@ path = "src/lib/mod.rs"
 
 [[bin]]
 name = "client"
-path = "src/client/mod.rs"
+path = "src/client.rs"
 
 [[bin]]
 name = "ddos_client"
