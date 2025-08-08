@@ -7,7 +7,6 @@ use clap::Parser;
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Args {
-    number_of_clients: usize,
     output: PathBuf,
 }
 
@@ -26,7 +25,7 @@ fn run_simulations(folder: &Path) -> anyhow::Result<()> {
     let ratios = (0..=100).map(|n| n as f64 / 100.0).collect::<Vec<_>>();
     let node_lengths = (2..=50).map(|n| n * 2 - 1).collect::<Vec<_>>();
     let ns = (1..=50).map(|n| n * 2 - 1).collect::<Vec<_>>();
-    let runs_per_config = 1000;
+    let runs_per_config = 10000;
 
     let mut wtr = Writer::from_path(folder.join("results.csv"))?;
     wtr.write_record(&["node_len", "n", "ratio_good", "accepted_good_pct", "detected_anomaly_pct"])?;
