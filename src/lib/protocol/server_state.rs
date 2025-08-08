@@ -10,10 +10,10 @@ pub struct ServerState {
 }
 
 impl ServerState {
-    pub fn new(info: ServerInfo, key_store: key_storage::KeyStorage) -> Arc<Self> {
-        Arc::new(Self {
+    pub fn new(info: ServerInfo, key_store: key_storage::KeyStorage) -> Self {
+        Self {
             info,
             key_store: RwLock::new(key_store)
-        })
+        }
     }
 }

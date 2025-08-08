@@ -9,9 +9,9 @@ use tokio::{io::AsyncWriteExt, net::TcpStream};
 use tokio_rustls::TlsConnector;
 
 use crate::{
+    HostPort,
     custom_tls::CaptureErrors,
     keys::{CertificateData, HasKey},
-    HostPort,
 };
 
 #[derive(Error, Debug)]
@@ -117,15 +117,17 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::keys::Identity;
     use crate::test_setup::INIT_CRYPTO;
 
     use super::*;
     use once_cell::sync::Lazy;
+    use pkcs8::der;
     use rcgen::CertifiedKey;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    use rustls::{pki_types::pem::PemObject, ServerConfig};
+    use rustls::{ServerConfig, pki_types::pem::PemObject};
     use std::mem;
-    use std::net::SocketAddr;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::Arc;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -144,15 +146,15 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
 
             // Configure TLS
-            let config =
-                ServerConfig::builder()
-                    .with_no_client_auth()
-                    .with_single_cert(
-                        vec![CertificateDer::from_pem_slice(&cert)
-                            .expect("Could not read certificate")],
-                        PrivateKeyDer::from_pem_slice(&key).expect("Could not read key"),
-                    )
-                    .unwrap();
+            let config = ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![
+                        CertificateDer::from_pem_slice(&cert).expect("Could not read certificate"),
+                    ],
+                    PrivateKeyDer::from_pem_slice(&key).expect("Could not read key"),
+                )
+                .unwrap();
 
             let acceptor = TlsAcceptor::from(Arc::new(config));
 
@@ -224,29 +226,21 @@ mod tests {
     async fn test_connect_and_get_cert_success() {
         Lazy::force(&INIT_CRYPTO);
 
-        let CertifiedKey { cert, key_pair } = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-        let cert = cert.pem();
-        let key = key_pair.serialize_pem();
-        let test_cert = cert.as_ref();
-        let test_key = key.as_ref();
-
-        let (_, parsed_cert) =
-            x509_parser::pem::parse_x509_pem(&test_cert).expect("Cert parse error");
-        let parsed_cert = parsed_cert.parse_x509().unwrap();
-        let public_key = parsed_cert.public_key();
-
-        let server = TestServer::new(&test_cert, &test_key).await;
+        let identity = Identity::generate();
+        let server = TestServer::new(identity.cert.as_ref(), &identity.key).await;
 
         // Test our function
-        let target = format!("{}:{}", "localhost", server.port)
-            .parse::<SocketAddr>()
-            .unwrap()
-            .into();
-
+        let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), server.port).into();
         let host = connect_and_get_cert(&target)
             .await
             .expect("Failed to get cert");
-        assert_eq!(&*host, public_key.raw);
+
+        assert_eq!(
+            &*host,
+            CertificateDer::from_pem_slice(identity.cert.as_ref())
+                .unwrap()
+                .as_ref()
+        );
     }
 
     #[tokio::test]
@@ -254,10 +248,7 @@ mod tests {
         Lazy::force(&INIT_CRYPTO);
 
         // Test with non-existent port
-        let target = format!("{}:{}", "localhost", 9999)
-            .parse::<SocketAddr>()
-            .unwrap()
-            .into();
+        let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 9999).into();
 
         let result = connect_and_get_cert(&target).await;
         assert!(matches!(result, Err(ConnectionError::Connection(_))));
